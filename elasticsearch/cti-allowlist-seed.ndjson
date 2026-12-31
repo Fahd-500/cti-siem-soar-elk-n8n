@@ -1,0 +1,8 @@
+{ "index": { "_id": "ip_8_8_8_8" } }
+{ "value": "8.8.8.8", "type": "ipv4-addr", "reason": "Google Public DNS", "added_at": "2026-12-18T00:00:00Z" }
+{ "index": { "_id": "ip_1_1_1_1" } }
+{ "value": "1.1.1.1", "type": "ipv4-addr", "reason": "Cloudflare Public DNS", "added_at": "2026-12-18T00:00:00Z" }
+{ "index": { "_id": "domain_google_com" } }
+{ "value": "google.com", "type": "domain-name", "reason": "Trusted major domain", "added_at": "2026-12-18T00:00:00Z" }
+{ "index": { "_id": "domain_microsoft_com" } }
+{ "value": "microsoft.com", "type": "domain-name", "reason": "Trusted major domain", "added_at": "2026-12-18T00:00:00Z" }

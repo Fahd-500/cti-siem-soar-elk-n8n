@@ -1,0 +1,8 @@
+{ "index": {} }
+{ "@timestamp": "<UTC_NOW>", "event": { "category": "network", "action": "connection_allowed", "outcome": "success" }, "host": { "name": "workstation-01" }, "user": { "name": "john.doe" }, "source": { "ip": "192.168.1.50", "port": 54321 }, "destination": { "ip": "<ACTIVE_IP>", "port": 443 } }
+{ "index": {} }
+{ "@timestamp": "<UTC_NOW>", "event": { "category": "network", "action": "dns_query", "outcome": "success" }, "host": { "name": "workstation-02" }, "user": { "name": "jane.smith" }, "source": { "ip": "192.168.1.55" }, "dns": { "question": { "name": "<ACTIVE_DOMAIN>" } } }
+{ "index": {} }
+{ "@timestamp": "<UTC_NOW>", "event": { "category": "file", "action": "file_created", "outcome": "success" }, "host": { "name": "workstation-03" }, "user": { "name": "alex.chen" }, "file": { "name": "sample.bin", "hash": { "sha256": "<ACTIVE_SHA256>" } } }
+{ "index": {} }
+{ "@timestamp": "<UTC_NOW>", "event": { "category": "web", "action": "http_request", "outcome": "success" }, "host": { "name": "workstation-04" }, "user": { "name": "sara.ali" }, "source": { "ip": "192.168.1.70" }, "url": { "full": "<ACTIVE_URL>" } }

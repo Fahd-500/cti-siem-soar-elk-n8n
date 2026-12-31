@@ -1,0 +1,21 @@
+# Secrets & environment files (NEVER commit real secrets)
+.env
+*.env
+!.env.example
+api-keys.txt
+*secret*
+*credentials*
+
+# Docker data volumes
+esdata/
+kibanadata/
+n8ndata/
+data/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+.vscode/
+.idea/

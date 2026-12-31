@@ -1,0 +1,61 @@
+{
+  "mappings": {
+    "properties": {
+      "@timestamp": { "type": "date" },
+      "threat": {
+        "properties": {
+          "feed": {
+            "properties": {
+              "name": { "type": "keyword" }
+            }
+          },
+          "software": {
+            "properties": {
+              "name": { "type": "keyword" }
+            }
+          },
+          "indicator": {
+            "properties": {
+              "type": { "type": "keyword" },
+              "ip": { "type": "ip" },
+              "domain": { "type": "keyword" },
+              "url": {
+                "properties": {
+                  "full": { "type": "keyword" }
+                }
+              },
+              "file": {
+                "properties": {
+                  "hash": {
+                    "properties": {
+                      "sha256": { "type": "keyword" },
+                      "md5": { "type": "keyword" }
+                    }
+                  }
+                }
+              },
+              "confidence": { "type": "integer" },
+              "first_seen": { "type": "date" },
+              "last_seen": { "type": "date" },
+              "description": { "type": "text" },
+              "marking": {
+                "properties": {
+                  "tlp": { "type": "keyword" }
+                }
+              }
+            }
+          }
+        }
+      },
+      "cti": {
+        "properties": {
+          "status": { "type": "keyword" },
+          "expires_at": { "type": "date" },
+          "sources": { "type": "keyword" },
+          "enriched": { "type": "boolean" },
+          "tags": { "type": "keyword" }
+        }
+      }
+    }
+  }
+}

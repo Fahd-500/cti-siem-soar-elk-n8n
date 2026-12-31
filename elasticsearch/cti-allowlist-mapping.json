@@ -1,0 +1,10 @@
+{
+  "mappings": {
+    "properties": {
+      "value": { "type": "keyword" },
+      "type": { "type": "keyword" },
+      "reason": { "type": "text" },
+      "added_at": { "type": "date" }
+    }
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "mappings": {
+    "properties": {
+      "@timestamp": { "type": "date" },
+      "event": {
+        "properties": {
+          "category": { "type": "keyword" },
+          "action": { "type": "keyword" },
+          "outcome": { "type": "keyword" }
+        }
+      },
+      "host": {
+        "properties": {
+          "name": { "type": "keyword" }
+        }
+      },
+      "user": {
+        "properties": {
+          "name": { "type": "keyword" }
+        }
+      },
+      "source": {
+        "properties": {
+          "ip": { "type": "ip" },
+          "port": { "type": "integer" }
+        }
+      },
+      "destination": {
+        "properties": {
+          "ip": { "type": "ip" },
+          "port": { "type": "integer" }
+        }
+      },
+      "dns": {
+        "properties": {
+          "question": {
+            "properties": {
+              "name": { "type": "keyword" }
+            }
+          }
+        }
+      },
+      "url": {
+        "properties": {
+          "full": { "type": "keyword" }
+        }
+      },
+      "file": {
+        "properties": {
+          "name": { "type": "keyword" },
+          "hash": {
+            "properties": {
+              "sha256": { "type": "keyword" },
+              "md5": { "type": "keyword" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

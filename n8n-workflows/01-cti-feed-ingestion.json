@@ -1,0 +1,468 @@
+{
+  "name": "CTI - Feed Ingestion Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "url": "https://feodotracker.abuse.ch/downloads/ipblocklist.json",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -240,
+        -192
+      ],
+      "id": "87c948ba-6945-40a6-a9ef-22086177f519",
+      "name": "Fetch Feodo Tracker (IPs)",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const now = new Date();\nconst expiresAt = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000).toISOString();\n\n// Convert \"2026-02-17 05:41:23\" or \"2026-02-18\" into ISO-8601 for Elasticsearch\nconst toIso = (val) => {\n  if (!val) return now.toISOString();\n  const str = String(val).trim();\n  if (str.includes(' ')) return str.replace(' ', 'T') + 'Z';\n  if (/^\\d{4}-\\d{2}-\\d{2}$/.test(str)) return str + 'T00:00:00Z';\n  return str;\n};\n\nconst output = [];\n\nfor (const item of $input.all().slice(0, 25)) { // cap at 25 for fast testing\n  const d = item.json;\n  if (!d.ip_address) continue;\n\n  const ip = String(d.ip_address).trim();\n  const docId = `ip_${ip.replace(/[^a-zA-Z0-9]/g, '_')}`;\n\n  output.push({\n    json: {\n      doc_id: docId,\n      es_body: {\n        doc: {\n          '@timestamp': now.toISOString(),\n          threat: {\n            feed: { name: 'abusech_feodo_tracker' },\n            software: { name: d.malware || 'unknown' },\n            indicator: {\n              type: 'ipv4-addr',\n              ip: ip,\n              confidence: null,\n              first_seen: toIso(d.first_seen),\n              last_seen: toIso(d.last_online),\n              description: `Feodo Tracker C2 (${d.malware || 'malware'}) - status: ${d.status || 'unknown'}, ASN: ${d.as_name || 'n/a'}`,\n              marking: { tlp: 'WHITE' }\n            }\n          },\n          cti: {\n            status: 'active',\n            expires_at: expiresAt,\n            sources: ['abusech_feodo_tracker'],\n            enriched: false,\n            tags: ['c2', 'botnet', (d.malware || 'unknown').toLowerCase()]\n          }\n        },\n        doc_as_upsert: true\n      }\n    }\n  });\n}\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        48,
+        -192
+      ],
+      "id": "ec1f3447-1c73-4e3a-848f-14cecba9772a",
+      "name": "Normalize IPs (ECS)"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://elasticsearch:9200/cti-indicators/_update/{{ $json.doc_id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.es_body) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1040,
+        144
+      ],
+      "id": "474241f1-1bfa-4fa7-ae63-2f3681ffe8fe",
+      "name": "Upsert to ES (cti-indicators)",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "Elasticsearch API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://threatfox-api.abuse.ch/api/v1/",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"query\": \"get_iocs\",\n  \"days\": 1\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -240,
+        144
+      ],
+      "id": "02baf63e-3888-4fa1-ab9e-551d3cd3a5b9",
+      "name": "Fetch ThreatFox (Multi-IOC)",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "Abuse.ch Auth Key"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "https://phishing.army/download/phishing_army_blocklist.txt",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -240,
+        -32
+      ],
+      "id": "61b72b59-f0d5-4e11-b995-a36605f3fbf8",
+      "name": "Fetch Phishing Army (Domains)",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const now = new Date();\nconst expiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString(); // 30-day TTL for domains\n\nconst rawText = String($input.first().json.data || '');\nconst domains = rawText\n  .split(/\\r?\\n/)\n  .map((line) => line.trim().toLowerCase())\n  .filter((line) => line && !line.startsWith('#') && line.includes('.') && !line.includes(' '))\n  .slice(0, 50); // cap at 50 for fast, light testing\n\nreturn domains.map((domain) => {\n  const docId = `domain_${domain.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 120)}`;\n  return {\n    json: {\n      doc_id: docId,\n      es_body: {\n        doc: {\n          '@timestamp': now.toISOString(),\n          threat: {\n            feed: { name: 'phishing_army' },\n            indicator: {\n              type: 'domain-name',\n              domain: domain,\n              confidence: null,\n              first_seen: now.toISOString(),\n              last_seen: now.toISOString(),\n              description: `Phishing Army blocklist domain (${domain})`,\n              marking: { tlp: 'WHITE' }\n            }\n          },\n          cti: {\n            status: 'active',\n            expires_at: expiresAt,\n            sources: ['phishing_army'],\n            enriched: false,\n            tags: ['phishing', 'domain']\n          }\n        },\n        doc_as_upsert: true\n      }\n    }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        48,
+        -32
+      ],
+      "id": "de825ec2-b0c2-45d6-8952-4b19c8830617",
+      "name": "Normalize Domains (ECS)"
+    },
+    {
+      "parameters": {
+        "jsCode": "const now = new Date();\nconst addDays = (days) => new Date(now.getTime() + days * 24 * 60 * 60 * 1000).toISOString();\n\n// Convert \"2026-12-16 07:21:03 UTC\" -> \"2026-12-16T07:21:03Z\"\nconst toIso = (val) => {\n  if (!val) return now.toISOString();\n  const s = String(val).replace(/\\s*UTC$/i, '').trim();\n  return s.includes(' ') ? s.replace(' ', 'T') + 'Z' : s;\n};\n\nconst raw = $input.first().json.data || [];\nconst perTypeLimit = 20;\nconst counts = { ip: 0, domain: 0, url: 0, hash: 0 };\nconst output = [];\n\nfor (const d of raw) {\n  if (!d.ioc || !d.ioc_type) continue;\n  const val = String(d.ioc).trim();\n  const iocType = String(d.ioc_type).toLowerCase();\n\n  let docId = '';\n  let expiresAt = addDays(30);\n  const indicator = {\n    confidence: d.confidence_level != null ? Number(d.confidence_level) : null,\n    first_seen: toIso(d.first_seen),\n    last_seen: toIso(d.last_seen || d.first_seen),\n    description: `ThreatFox ${d.threat_type || 'ioc'} (${d.malware_printable || d.malware || 'unknown'}) - reporter: ${d.reporter || 'n/a'}`,\n    marking: { tlp: 'WHITE' }\n  };\n\n  if (iocType === 'ip:port') {\n    if (counts.ip >= perTypeLimit) continue;\n    // Strip :port (handles IPv4 \"1.2.3.4:443\", skips malformed)\n    const ip = val.startsWith('[') ? val.slice(1, val.indexOf(']')) : val.split(':')[0];\n    if (!/^\\d{1,3}(\\.\\d{1,3}){3}$/.test(ip)) continue;\n    indicator.type = 'ipv4-addr';\n    indicator.ip = ip;\n    docId = `ip_${ip.replace(/[^a-zA-Z0-9]/g, '_')}`;\n    expiresAt = addDays(14);\n    counts.ip++;\n  } else if (iocType === 'domain') {\n    if (counts.domain >= perTypeLimit) continue;\n    const dom = val.toLowerCase();\n    indicator.type = 'domain-name';\n    indicator.domain = dom;\n    docId = `domain_${dom.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 120)}`;\n    expiresAt = addDays(30);\n    counts.domain++;\n  } else if (iocType === 'url') {\n    if (counts.url >= perTypeLimit) continue;\n    indicator.type = 'url';\n    indicator.url = { full: val };\n    docId = `url_${val.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 120)}`;\n    expiresAt = addDays(30);\n    counts.url++;\n  } else if (iocType === 'sha256_hash' || iocType === 'md5_hash') {\n    if (counts.hash >= perTypeLimit) continue;\n    const h = val.toLowerCase();\n    indicator.type = 'file';\n    indicator.file = { hash: iocType === 'sha256_hash' ? { sha256: h } : { md5: h } };\n    docId = `hash_${h}`;\n    expiresAt = addDays(180); // file hashes stay valid much longer\n    counts.hash++;\n  } else {\n    continue;\n  }\n\n  const rawTags = [d.threat_type, d.malware_printable, ...(Array.isArray(d.tags) ? d.tags : [])]\n    .filter(Boolean)\n    .map((t) => String(t).toLowerCase());\n\n  output.push({\n    json: {\n      doc_id: docId,\n      es_body: {\n        doc: {\n          '@timestamp': now.toISOString(),\n          threat: {\n            feed: { name: 'abusech_threatfox' },\n            software: { name: d.malware_printable || d.malware || 'unknown' },\n            indicator\n          },\n          cti: {\n            status: 'active',\n            expires_at: expiresAt,\n            sources: ['abusech_threatfox'],\n            enriched: false,\n            tags: [...new Set(rawTags)]\n          }\n        },\n        doc_as_upsert: true\n      }\n    }\n  });\n}\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        48,
+        144
+      ],
+      "id": "fc04fcdf-e70b-4cb3-bbf1-da1144381d1b",
+      "name": "Normalize ThreatFox (ECS)"
+    },
+    {
+      "parameters": {
+        "url": "http://elasticsearch:9200/cti-allowlist/_search?size=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        640,
+        144
+      ],
+      "id": "6e97416a-ac07-44c2-86fc-9b2e57cbcf7e",
+      "name": "Fetch Allowlist",
+      "executeOnce": true,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "Elasticsearch API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1. Read allowlist values from Fetch Allowlist\nconst hits = $input.first().json?.hits?.hits || [];\nconst allowSet = new Set(\n  hits\n    .map((h) => h._source?.value)\n    .filter(Boolean)\n    .map((v) => String(v).trim().toLowerCase())\n);\n\n// 2. Check RFC1918 private / loopback / link-local IPv4 ranges\nconst isPrivateIp = (ip) => {\n  if (!ip) return false;\n  return (\n    ip.startsWith('10.') ||\n    ip.startsWith('192.168.') ||\n    ip.startsWith('127.') ||\n    ip.startsWith('169.254.') ||\n    ip === '0.0.0.0' ||\n    /^172\\.(1[6-9]|2\\d|3[0-1])\\./.test(ip)\n  );\n};\n\n// 3. Filter all merged IOCs (make sure 'Merge Feeds' matches your Merge node's exact name)\nconst allIocs = $('Merge Feeds').all();\nconst kept = [];\n\nfor (const item of allIocs) {\n  const ind = item.json?.es_body?.doc?.threat?.indicator || {};\n  const val = String(\n    ind.ip || ind.domain || ind.url?.full || ind.file?.hash?.sha256 || ind.file?.hash?.md5 || ''\n  )\n    .trim()\n    .toLowerCase();\n\n  if (!val) continue;\n  if (ind.ip && isPrivateIp(val)) continue;\n  if (allowSet.has(val)) continue;\n\n  // Also skip subdomains of allowlisted domains (e.g., www.google.com when google.com is allowed)\n  if (ind.domain) {\n    let isAllowedSub = false;\n    for (const allowed of allowSet) {\n      if (allowed.includes('.') && val.endsWith('.' + allowed)) {\n        isAllowedSub = true;\n        break;\n      }\n    }\n    if (isAllowedSub) continue;\n  }\n\n  kept.push(item);\n}\n\nreturn kept;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        816,
+        144
+      ],
+      "id": "a69983d5-3c82-4d2d-ad37-3c6601b5a6c5",
+      "name": "Filter Allowlist"
+    },
+    {
+      "parameters": {
+        "numberInputs": 5
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.3,
+      "position": [
+        416,
+        96
+      ],
+      "id": "587f2405-9c10-49be-a7cd-274ca045163a",
+      "name": "Merge Feeds"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://mb-api.abuse.ch/api/v1/",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "get_recent"
+            },
+            {
+              "name": "selector",
+              "value": "100"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -240,
+        320
+      ],
+      "id": "1d5a47e6-2688-4d1b-bb3c-fac4b319e119",
+      "name": "Fetch MalwareBazaar (Hashes)",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "Abuse.ch Auth Key"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const now = new Date();\nconst expiresAt = new Date(now.getTime() + 180 * 24 * 60 * 60 * 1000).toISOString(); // 180-day TTL (matches ThreatFox hashes)\n\n// Convert \"2026-12-18 14:12:05\" -> \"2026-12-18T14:12:05Z\"\nconst toIso = (val) => {\n  if (!val) return now.toISOString();\n  const s = String(val).replace(/\\s*UTC$/i, '').trim();\n  return s.includes(' ') ? s.replace(' ', 'T') + 'Z' : s;\n};\n\nconst raw = ($input.first().json.data || []).slice(0, 50); // cap at 50 for fast runs\nconst output = [];\n\nfor (const d of raw) {\n  if (!d.sha256_hash) continue;\n  const sha256 = String(d.sha256_hash).trim().toLowerCase();\n  const md5 = d.md5_hash ? String(d.md5_hash).trim().toLowerCase() : null;\n  const sig = d.signature || 'unknown';\n  const tags = ['malware', d.file_type, d.signature, ...(Array.isArray(d.tags) ? d.tags : [])]\n    .filter(Boolean)\n    .map((t) => String(t).toLowerCase());\n\n  output.push({\n    json: {\n      doc_id: `hash_${sha256}`,\n      es_body: {\n        doc: {\n          '@timestamp': now.toISOString(),\n          threat: {\n            feed: { name: 'abusech_malwarebazaar' },\n            software: { name: sig },\n            indicator: {\n              type: 'file',\n              file: {\n                hash: md5 ? { sha256, md5 } : { sha256 }\n              },\n              confidence: null, // MalwareBazaar does not provide a numeric confidence score\n              first_seen: toIso(d.first_seen),\n              last_seen: toIso(d.last_seen || d.first_seen),\n              description: `MalwareBazaar sample (${sig}) - file: ${d.file_name || 'n/a'} [${d.file_type || 'unknown'}], country: ${d.origin_country || 'n/a'}`,\n              marking: { tlp: 'WHITE' }\n            }\n          },\n          cti: {\n            status: 'active',\n            expires_at: expiresAt,\n            sources: ['abusech_malwarebazaar'],\n            enriched: false,\n            tags: [...new Set(tags)]\n          }\n        },\n        doc_as_upsert: true\n      }\n    }\n  });\n}\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        48,
+        320
+      ],
+      "id": "47b3744f-314c-4b35-98a9-beb139ccba5f",
+      "name": "Normalize MalwareBazaar (ECS)"
+    },
+    {
+      "parameters": {
+        "url": "https://urlhaus-api.abuse.ch/v1/urls/recent/",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -240,
+        496
+      ],
+      "id": "0d92c7ee-5d10-4476-b0cb-aa4117ee2a03",
+      "name": "Fetch URLhaus (URLs)",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "Abuse.ch Auth Key"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const now = new Date();\nconst expiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString(); // 30-day TTL for URLs\n\n// Convert \"2026-12-18 14:38:09 UTC\" -> \"2026-12-18T14:38:09Z\"\nconst toIso = (val) => {\n  if (!val) return now.toISOString();\n  const s = String(val).replace(/\\s*UTC$/i, '').trim();\n  return s.includes(' ') ? s.replace(' ', 'T') + 'Z' : s;\n};\n\nconst raw = ($input.first().json.urls || []).slice(0, 50); // cap at 50 for fast runs\nconst output = [];\n\nfor (const d of raw) {\n  if (!d.url) continue;\n  const fullUrl = String(d.url).trim();\n  const tags = [d.threat, d.url_status, ...(Array.isArray(d.tags) ? d.tags : [])]\n    .filter(Boolean)\n    .map((t) => String(t).toLowerCase());\n\n  output.push({\n    json: {\n      doc_id: `url_${fullUrl.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 120)}`,\n      es_body: {\n        doc: {\n          '@timestamp': now.toISOString(),\n          threat: {\n            feed: { name: 'abusech_urlhaus' },\n            indicator: {\n              type: 'url',\n              url: { full: fullUrl },\n              confidence: null, // URLhaus does not provide a numeric confidence score\n              first_seen: toIso(d.date_added),\n              last_seen: toIso(d.last_online || d.date_added),\n              description: `URLhaus ${d.threat || 'url'} - status: ${d.url_status || 'unknown'}, host: ${d.host || 'n/a'}, reporter: ${d.reporter || 'n/a'}`,\n              marking: { tlp: 'WHITE' }\n            }\n          },\n          cti: {\n            status: 'active',\n            expires_at: expiresAt,\n            sources: ['abusech_urlhaus'],\n            enriched: false,\n            tags: [...new Set(tags)]\n          }\n        },\n        doc_as_upsert: true\n      }\n    }\n  });\n}\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        48,
+        496
+      ],
+      "id": "eb4ea7fc-e0c5-4b46-b39b-b29e293f67d7",
+      "name": "Normalize URLhaus (ECS)"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -688,
+        144
+      ],
+      "id": "73c43600-5f49-47c5-80f6-64011bfdff49",
+      "name": "Schedule Trigger"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Fetch Feodo Tracker (IPs)": {
+      "main": [
+        [
+          {
+            "node": "Normalize IPs (ECS)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize IPs (ECS)": {
+      "main": [
+        [
+          {
+            "node": "Merge Feeds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Phishing Army (Domains)": {
+      "main": [
+        [
+          {
+            "node": "Normalize Domains (ECS)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Domains (ECS)": {
+      "main": [
+        [
+          {
+            "node": "Merge Feeds",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Fetch ThreatFox (Multi-IOC)": {
+      "main": [
+        [
+          {
+            "node": "Normalize ThreatFox (ECS)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize ThreatFox (ECS)": {
+      "main": [
+        [
+          {
+            "node": "Merge Feeds",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Fetch Allowlist": {
+      "main": [
+        [
+          {
+            "node": "Filter Allowlist",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Allowlist": {
+      "main": [
+        [
+          {
+            "node": "Upsert to ES (cti-indicators)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Feeds": {
+      "main": [
+        [
+          {
+            "node": "Fetch Allowlist",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch MalwareBazaar (Hashes)": {
+      "main": [
+        [
+          {
+            "node": "Normalize MalwareBazaar (ECS)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize MalwareBazaar (ECS)": {
+      "main": [
+        [
+          {
+            "node": "Merge Feeds",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Fetch URLhaus (URLs)": {
+      "main": [
+        [
+          {
+            "node": "Normalize URLhaus (ECS)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize URLhaus (ECS)": {
+      "main": [
+        [
+          {
+            "node": "Merge Feeds",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Feodo Tracker (IPs)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch Phishing Army (Domains)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch ThreatFox (Multi-IOC)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch MalwareBazaar (Hashes)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch URLhaus (URLs)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "meta": {},
+  "nodeGroups": [],
+  "tags": []
+}

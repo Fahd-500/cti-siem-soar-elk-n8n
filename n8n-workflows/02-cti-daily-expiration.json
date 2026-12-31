@@ -1,0 +1,70 @@
+{
+  "name": "CTI - Daily IOC Expiration",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {}
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -384,
+        -32
+      ],
+      "id": "c031765d-848b-46b8-8d18-75729b84eccc",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://elasticsearch:9200/cti-indicators/_update_by_query",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"script\": {\n    \"source\": \"ctx._source.cti.status = 'expired'\",\n    \"lang\": \"painless\"\n  },\n  \"query\": {\n    \"bool\": {\n      \"filter\": [\n        { \"term\": { \"cti.status\": \"active\" } },\n        { \"range\": { \"cti.expires_at\": { \"lt\": \"now\" } } }\n      ]\n    }\n  }\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -160,
+        -32
+      ],
+      "id": "eb170de9-9a1c-4683-8feb-e6be37bbbbf0",
+      "name": "Expire Stale IOCs (ES)",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "Elasticsearch API Key"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Expire Stale IOCs (ES)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "meta": {},
+  "nodeGroups": [],
+  "tags": []
+}

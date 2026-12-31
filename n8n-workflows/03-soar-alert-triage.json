@@ -1,0 +1,243 @@
+{
+  "name": "CTI - SOAR Alert Triage",
+  "nodes": [
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://elasticsearch:9200/.alerts-security.alerts-default/_search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"size\": 20,\n  \"query\": {\n    \"bool\": {\n      \"must\": [\n        { \"term\": { \"kibana.alert.workflow_status\": \"open\" } }\n      ],\n      \"must_not\": [\n        { \"term\": { \"kibana.alert.workflow_tags\": \"soar_triaged\" } }\n      ]\n    }\n  }\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -272,
+        -96
+      ],
+      "id": "f11376e4-6118-4916-93d4-3c0db20bcc68",
+      "name": "Poll Open Alerts (ES)",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "Elasticsearch API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const hits = $input.first().json?.hits?.hits || [];\nconst output = [];\n\nconst toBase64Url = (str) =>\n  btoa(str).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');\n\nfor (const h of hits) {\n  const s = h._source || {};\n  const enrich = s.threat?.enrichments?.[0] || {};\n  const ind = enrich.indicator || {};\n  const matched = enrich.matched || {};\n\n  const iocValue = String(matched.atomic || ind.ip || ind.domain || ind.url?.full || ind.file?.hash?.sha256 || '').trim();\n  const iocType = String(ind.type || '').toLowerCase();\n  if (!iocValue) continue;\n\n  let vtUrl = '';\n  if (iocType === 'ipv4-addr') {\n    vtUrl = `https://www.virustotal.com/api/v3/ip_addresses/${encodeURIComponent(iocValue)}`;\n  } else if (iocType === 'domain-name') {\n    vtUrl = `https://www.virustotal.com/api/v3/domains/${encodeURIComponent(iocValue)}`;\n  } else if (iocType === 'file') {\n    vtUrl = `https://www.virustotal.com/api/v3/files/${encodeURIComponent(iocValue)}`;\n  } else if (iocType === 'url') {\n    vtUrl = `https://www.virustotal.com/api/v3/urls/${toBase64Url(iocValue)}`;\n  }\n\n  output.push({\n    json: {\n      alert_index: h._index,\n      alert_id: h._id,\n      timestamp: s['@timestamp'],\n      rule_name: s['kibana.alert.rule.name'] || 'Unknown Rule',\n      severity: s['kibana.alert.severity'] || 'medium',\n      risk_score: s['kibana.alert.risk_score'] || 0,\n      reason: s['kibana.alert.reason'] || '',\n      host: s.host?.name || 'unknown',\n      user: s.user?.name || 'unknown',\n      source_ip: s.source?.ip || null,\n      ioc_type: iocType,\n      ioc_value: iocValue,\n      cti_feed: enrich.feed?.name || 'unknown',\n      cti_confidence: ind.confidence ?? null,\n      cti_description: ind.description || '',\n      vt_url: vtUrl\n    }\n  });\n}\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -48,
+        -96
+      ],
+      "id": "762df94b-2b92-40db-b708-7ba6e4fd1a12",
+      "name": "Extract Alert & IOC"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.vt_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 16000
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        160,
+        -96
+      ],
+      "id": "bd78d73f-2df6-4a9e-9a04-86b1d7cec685",
+      "name": "Enrich via VirusTotal",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "VirusTotal API Key"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const alerts = $('Extract Alert & IOC').all();\nconst vtItems = $input.all();\nconst now = new Date().toISOString();\n\nconst defangIoc = (val) =>\n  String(val || '')\n    .replace(/^https:\\/\\//i, 'hxxps://')\n    .replace(/^http:\\/\\//i, 'hxxp://')\n    .replace(/\\./g, '[.]');\n\nconst output = [];\n\nfor (let i = 0; i < alerts.length; i++) {\n  const a = alerts[i].json;\n  const vt = vtItems[i]?.json || {};\n  const attrs = vt.data?.attributes || null;\n  const stats = attrs?.last_analysis_stats || null;\n\n  const malicious = stats?.malicious ?? 0;\n  const suspicious = stats?.suspicious ?? 0;\n  const harmless = stats?.harmless ?? 0;\n  const undetected = stats?.undetected ?? 0;\n  const totalVendors = malicious + suspicious + harmless + undetected;\n\n  let verdict = 'NOT_IN_VIRUSTOTAL';\n  let recommendedAction = 'Not yet indexed on VirusTotal. Inspect host logs and submit for sandbox analysis if needed.';\n\n  if (stats) {\n    if (malicious >= 5 || (a.severity === 'critical' && malicious >= 1)) {\n      verdict = 'TRUE_POSITIVE_LIKELY';\n      recommendedAction = 'High-confidence threat. Isolate affected host, block IOC at firewall/DNS/proxy, and reset user session.';\n    } else if (malicious >= 1 || suspicious >= 2) {\n      verdict = 'SUSPICIOUS_INVESTIGATE';\n      recommendedAction = 'Verify network/process activity on affected host and confirm whether activity was expected.';\n    } else {\n      verdict = 'LOW_VT_SIGNAL';\n      recommendedAction = 'No VirusTotal detections yet. Treat as emerging threat or possible false positive; verify with CTI feed context.';\n    }\n  }\n\n  let vtGuiUrl = null;\n  if (a.ioc_type === 'ipv4-addr') vtGuiUrl = `https://www.virustotal.com/gui/ip-address/${a.ioc_value}`;\n  else if (a.ioc_type === 'domain-name') vtGuiUrl = `https://www.virustotal.com/gui/domain/${a.ioc_value}`;\n  else if (a.ioc_type === 'file') vtGuiUrl = `https://www.virustotal.com/gui/file/${a.ioc_value}`;\n  else if (a.ioc_type === 'url' && vt.data?.id) vtGuiUrl = `https://www.virustotal.com/gui/url/${vt.data.id}`;\n\n  const defangedValue = a.ioc_type === 'file' ? a.ioc_value : defangIoc(a.ioc_value);\n  const safeSummary = String(a.reason || '').split(a.ioc_value).join(defangedValue);\n  const safeDescription = String(a.cti_description || '').split(a.ioc_value).join(defangedValue);\n\n  output.push({\n    json: {\n      triaged_at: now,\n      alert_index: a.alert_index,\n      alert_id: a.alert_id,\n      rule_name: a.rule_name,\n      severity: a.severity,\n      risk_score: a.risk_score,\n      verdict,\n      recommended_action: recommendedAction,\n      summary: safeSummary,\n      asset: { host: a.host, user: a.user, source_ip: a.source_ip },\n      indicator: {\n        type: a.ioc_type,\n        value: a.ioc_value,\n        defanged: defangedValue,\n        feed: a.cti_feed,\n        confidence: a.cti_confidence,\n        description: safeDescription\n      },\n      enrichment: {\n        virustotal: {\n          found: Boolean(stats),\n          malicious,\n          suspicious,\n          harmless,\n          undetected,\n          detection_ratio: stats ? `${malicious}/${totalVendors}` : null,\n          reputation: attrs?.reputation ?? null,\n          country: attrs?.country ?? null,\n          as_owner: attrs?.as_owner ?? null,\n          gui_url: vtGuiUrl\n        }\n      }\n    }\n  });\n}\n\nreturn output;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        384,
+        -96
+      ],
+      "id": "3abb3351-e85f-4223-9a5d-c64bcb78ab59",
+      "name": "Build Triage Report"
+    },
+    {
+      "parameters": {
+        "fromEmail": "soc-alerts@example.com",
+        "toEmail": "soc-alerts@example.com",
+        "subject": "=[SOC {{ $json.severity.toUpperCase() }}] {{ $json.verdict }} — {{ $json.rule_name }}",
+        "html": "=<div style=\"font-family:Segoe UI,Arial,sans-serif;max-width:600px;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;\">\n  <div style=\"background:#0f172a;color:#fff;padding:16px 20px;\">\n    <div style=\"font-size:12px;color:#38bdf8;font-weight:bold;text-transform:uppercase;\">SOC Automated Triage Report</div>\n    <h2 style=\"margin:6px 0 0;font-size:18px;\">{{ $json.rule_name }}</h2>\n  </div>\n  <div style=\"padding:18px 20px;font-size:14px;color:#1e293b;line-height:1.5;\">\n    <p><strong>Verdict:</strong> {{ $json.verdict }} &nbsp;|&nbsp; <strong>Severity:</strong> {{ $json.severity.toUpperCase() }} (Risk: {{ $json.risk_score }})</p>\n    <p><strong>Summary:</strong> {{ $json.summary }}</p>\n    <hr style=\"border:none;border-top:1px solid #e2e8f0;margin:14px 0;\">\n    <p><strong>Affected Asset:</strong> {{ $json.asset.host }} (User: {{ $json.asset.user }}, Source IP: {{ $json.asset.source_ip || 'N/A' }})</p>\n    <p><strong>Matched IOC:</strong> <code>{{ $json.indicator.defanged }}</code> ({{ $json.indicator.type }})</p>\n    <p><strong>CTI Feed:</strong> {{ $json.indicator.feed }} (Source Confidence: {{ $json.indicator.confidence != null ? $json.indicator.confidence + '/100' : 'N/A (not provided)' }})<br>{{ $json.indicator.description }}</p>\n    <hr style=\"border:none;border-top:1px solid #e2e8f0;margin:14px 0;\">\n    <p><strong>VirusTotal:</strong> {{ $json.enrichment.virustotal.detection_ratio || 'Not Found' }} malicious ({{ $json.enrichment.virustotal.suspicious }} suspicious) &nbsp;|&nbsp; Country: {{ $json.enrichment.virustotal.country || 'N/A' }} &nbsp;|&nbsp; ASN: {{ $json.enrichment.virustotal.as_owner || 'N/A' }}</p>\n    <p style=\"background:#f0f9ff;border-left:4px solid #0284c7;padding:10px 12px;\"><strong>Recommended Action:</strong><br>{{ $json.recommended_action }}</p>\n    <p><a href=\"{{ $json.enrichment.virustotal.gui_url }}\" style=\"display:inline-block;background:#0284c7;color:#fff;padding:10px 16px;text-decoration:none;border-radius:6px;font-weight:bold;\">View Full VirusTotal Report</a></p>\n  </div>\n</div>",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        608,
+        -96
+      ],
+      "id": "badc6c67-a496-4586-a0bf-35bb5e9fc378",
+      "name": "Send SOC Alert Email",
+      "credentials": {
+        "smtp": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "Gmail SMTP (SOC Alerts)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://kibana:5601/api/detection_engine/signals/tags",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "kbn-xsrf",
+              "value": "true"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"ids\": [\"{{ $('Build Triage Report').item.json.alert_id }}\"],\n  \"tags\": {\n    \"tags_to_add\": [\"soar_triaged\"],\n    \"tags_to_remove\": []\n  }\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        832,
+        -96
+      ],
+      "id": "47b2bc02-06fa-4f2a-a879-101cecb0f025",
+      "name": "Tag Alert Triaged (Kibana)",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "Elasticsearch API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -544,
+        -96
+      ],
+      "id": "232f7f7d-10cc-4d5e-9974-dda66c1bbec9",
+      "name": "Schedule Trigger"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Poll Open Alerts (ES)": {
+      "main": [
+        [
+          {
+            "node": "Extract Alert & IOC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Alert & IOC": {
+      "main": [
+        [
+          {
+            "node": "Enrich via VirusTotal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich via VirusTotal": {
+      "main": [
+        [
+          {
+            "node": "Build Triage Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Triage Report": {
+      "main": [
+        [
+          {
+            "node": "Send SOC Alert Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send SOC Alert Email": {
+      "main": [
+        [
+          {
+            "node": "Tag Alert Triaged (Kibana)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Poll Open Alerts (ES)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "nodeGroups": [],
+  "tags": []
+}
