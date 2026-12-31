@@ -14,10 +14,9 @@ flowchart LR
         F5["URLhaus (URLs)"]
     end
 
-    subgraph N8N["n8n Automation"]
+    subgraph ING["n8n: Ingestion & Lifecycle"]
         W1["Workflow 1: Feed Ingestion<br/>ECS Normalize • Allowlist • Upsert<br/>(Every 6h)"]
         W2["Workflow 2: Daily Expiration<br/>TTL Active → Expired<br/>(Daily 00:00)"]
-        W3["Workflow 3: SOAR Triage<br/>VT v3 Enrich • Defang • Tag<br/>(Every 5m)"]
     end
 
     subgraph ELK["Elasticsearch & Kibana SIEM"]
@@ -27,7 +26,11 @@ flowchart LR
         SIEM["Kibana SIEM<br/>4 Indicator Match Rules<br/>IP • Domain • URL • SHA-256"]
     end
 
-    subgraph OUT["SOC Output"]
+    subgraph SOAR["n8n: SOAR Triage"]
+        W3["Workflow 3: SOAR Triage<br/>VT v3 Enrich • Defang • Tag<br/>(Every 5m)"]
+    end
+
+    subgraph OUT["Enrichment & Output"]
         VT["VirusTotal v3 API"]
         MAIL["Defanged HTML Triage Report<br/>(Gmail SMTP)"]
     end
@@ -39,9 +42,9 @@ flowchart LR
     ES1 --> SIEM
     ES3 --> SIEM
     SIEM -->|"Open Alerts"| W3
+    W3 -.->|"Tag: soar_triaged"| SIEM
     W3 <--> VT
     W3 --> MAIL
-    W3 -.->|"Tag: soar_triaged"| SIEM
 ```
 
 ---
@@ -144,5 +147,5 @@ For complete copy-paste instructions, see [docs/CTI-ELK-n8n-Implementation-Guide
 
 - Replace `logs-dummy*` with real telemetry shippers (Elastic Agent / Filebeat / Suricata / Zeek).
 - Forward SOAR triage reports directly to a custom SOC platform UI via webhook.
-- Add MITRE ATT&CK technique tags to detection rules and a Kibana CTI overview dashboard.
+- Build a Kibana CTI overview dashboard (IOC counts by feed, type, active vs. expired, and alert trends).
 - Add AlienVault OTX + independent multi-source corroboration and time-based confidence decay.
